@@ -71,13 +71,19 @@ const LR_PUBLISH = (() => {
       headers: { 'Content-Type': 'text/plain' },
       mode: 'same-origin',
       credentials: 'same-origin',
-      redirect: 'error',
+      redirect: 'manual',
       cache: 'no-store',
       signal: AbortSignal.timeout(15000),
       body: body(article, c, text),
     });
+    if (res.status === 429 || res.type === 'opaqueredirect') {
+      await chrome.runtime.sendMessage({ type: 'lr:limited', retryAfter: res.headers.get('Retry-After') });
+      return null;
+    }
     if (res.status === 401 || res.status === 403) return { error: '请先登录 LOFTER 并检查评论权限。' };
-    return res.ok ? receipt(await res.text(), article.postId, c.id, c.root) : null;
+    const result = res.ok ? receipt(await res.text(), article.postId, c.id, c.root) : null;
+    if (result?.error?.includes('频繁')) await chrome.runtime.sendMessage({ type: 'lr:limited' });
+    return result;
   }
   return { body, receipt, send };
 })();

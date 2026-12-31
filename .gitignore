@@ -12,3 +12,6 @@ _research/
 *.zip
 .DS_Store
 .env*
+
+!tests/offline.mjs
+!tests/offline-browser.sh

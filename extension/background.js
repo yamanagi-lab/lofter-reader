@@ -9,7 +9,7 @@
  *  另在同标签页内转发已确认的回复给原站评论框，后台不发送登录请求。
  *  3. 请求目标写死为 https://api.lofter.com，不接收调用方传入的 URL；
  *  4. 显式 credentials: 'omit'，不读取、不携带任何登录凭证，不申请 Cookie 权限；
- *  5. 不落盘缓存：目录缓存由内容脚本按页面生命周期短暂持有，评论只留在页面内存。
+ *  5. 不落盘缓存：只读响应短暂保留在后台内存，限流保护时间保存在本地。
  */
 
 const API_ORIGIN = 'https://api.lofter.com';
@@ -24,7 +24,7 @@ const ENDPOINTS = {
 
 const REQUEST_TIMEOUT_MS = 15000;
 const COLLECTION_PAGE_LIMIT = 500;
-const COLLECTION_MAX_PAGES = 20;
+const COLLECTION_MAX_PAGES = 3;
 const COLLECTION_MAX_ITEMS = 5000;
 const COMMENT_LIST_MAX_OFFSET = 5000;
 
@@ -63,7 +63,89 @@ function toOffset(value) {
   return n;
 }
 
+// One gate per extension, including anonymous lookups, the comment frame and diagnostics.
+// Persist only timestamps. A restarted worker must not forget a server cooldown.
+const PAUSE_KEY = 'lr.pauseUntil';
+const NEXT_KEY = 'lr.nextRequest';
+const interval = 2000;
+const cooldown = 60 * 60 * 1000;
+let pausedUntil = 0,
+  nextAt = 0,
+  waiting = 0,
+  queue = Promise.resolve();
+const memo = new Map();
+const pending = new Map();
+
+async function pauseRequests(retryAfter) {
+  const delay = Number(retryAfter);
+  const retry = Number.isFinite(delay) ? Date.now() + 1000 * delay : Date.parse(retryAfter);
+  pausedUntil = Math.max(pausedUntil, Date.now() + cooldown, Number.isFinite(retry) ? retry : 0);
+  const prior = await chrome.storage.local.get(PAUSE_KEY);
+  pausedUntil = Math.max(pausedUntil, Number(prior[PAUSE_KEY]) || 0);
+  await chrome.storage.local.set({ [PAUSE_KEY]: pausedUntil });
+  return pausedUntil;
+}
+function assertActive() {
+  if (pausedUntil > Date.now())
+    throw new LrError(
+      'RATE_LIMIT',
+      '检测到访问限制，插件已暂停联网至 ' + new Date(pausedUntil).toLocaleString() + '，届时不会自动重试。',
+      429,
+    );
+}
+async function checkPause() {
+  const state = await chrome.storage.local.get([PAUSE_KEY, NEXT_KEY]);
+  pausedUntil = Math.max(pausedUntil, Number(state[PAUSE_KEY]) || 0);
+  nextAt = Math.max(nextAt, Number(state[NEXT_KEY]) || 0);
+  assertActive();
+}
+async function reserve() {
+  if (waiting >= 3) throw new LrError('BUSY', '请求较多，请稍后手动重试。');
+  waiting++;
+  const slot = queue.then(async () => {
+    await checkPause();
+    if (nextAt > Date.now()) await new Promise((resolve) => setTimeout(resolve, nextAt - Date.now()));
+    assertActive();
+    nextAt = Date.now() + interval;
+    await chrome.storage.local.set({ [NEXT_KEY]: nextAt });
+    assertActive();
+  });
+  queue = slot.catch(() => {});
+  try {
+    await slot;
+  } finally {
+    waiting--;
+  }
+}
 async function requestJson(url, options = {}) {
+  const key = JSON.stringify([url, options.body || '']);
+  const hit = memo.get(key);
+  if (hit && hit.expires > Date.now()) return hit.value;
+  if (hit) memo.delete(key);
+  if (pending.has(key)) return pending.get(key);
+  const job = (async () => {
+    await reserve();
+    const value = await networkJson(url, options);
+    if (
+      value &&
+      (value.code == null || Number(value.code) === 0) &&
+      (!value.meta || Number(value.meta.status) === 200)
+    ) {
+      if (memo.size >= 32) memo.delete(memo.keys().next().value);
+      const ttl = url.includes('/comment/') ? 30000 : 300000;
+      memo.set(key, { expires: Date.now() + ttl, value });
+    }
+    return value;
+  })();
+  pending.set(key, job);
+  try {
+    return await job;
+  } finally {
+    pending.delete(key);
+  }
+}
+
+async function networkJson(url, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let res;
@@ -72,7 +154,7 @@ async function requestJson(url, options = {}) {
       method: options.method || 'GET',
       credentials: 'omit',
       cache: 'no-store',
-      redirect: 'error',
+      redirect: 'manual',
       headers: options.headers,
       body: options.body,
       signal: controller.signal,
@@ -83,6 +165,11 @@ async function requestJson(url, options = {}) {
       throw new LrError('TIMEOUT', '请求超时，请稍后重试');
     }
     throw new LrError('NETWORK', '网络请求失败，请检查网络后重试');
+  }
+  if (res.status === 429 || res.type === 'opaqueredirect') {
+    clearTimeout(timer);
+    await pauseRequests(res.headers.get('Retry-After'));
+    assertActive();
   }
   let text;
   try {
@@ -97,8 +184,18 @@ async function requestJson(url, options = {}) {
     throw new LrError('HTTP_ERROR', `接口返回异常状态（HTTP ${res.status}）`, res.status);
   }
   try {
-    return JSON.parse(text);
+    const parsed = JSON.parse(text);
+    if (
+      Number(parsed?.code) === 429 ||
+      Number(parsed?.meta?.status) === 429 ||
+      /访问过于频繁|操作过于频繁|请求过于频繁/.test(parsed?.meta?.msg || parsed?.msg || '')
+    ) {
+      await pauseRequests();
+      assertActive();
+    }
+    return parsed;
   } catch (err) {
+    if (err instanceof LrError) throw err;
     throw new LrError('BAD_RESPONSE', '接口返回了无法解析的内容');
   }
 }
@@ -229,6 +326,7 @@ async function fetchCollectionPage(authorId, collectionId, offset) {
   }
   const response = json && json.response && typeof json.response === 'object' ? json.response : null;
   if (!response) {
+    if (err instanceof LrError) throw err;
     throw new LrError('BAD_RESPONSE', '合集目录接口返回内容为空');
   }
   const collection =
@@ -452,6 +550,9 @@ async function fetchCommentList(authorId, postId, pid, offset) {
 /* ------------------------------------------------------------------ */
 
 const handlers = {
+  'lr:slot': reserve,
+  'lr:limited': (msg) => pauseRequests(msg.retryAfter),
+
   'lr:previews': (msg) => fetchPreviews(toId(msg.authorId, 'authorId'), toId(msg.postId, 'postId')),
   'lr:detail': (msg) => fetchDetail(toId(msg.authorId, 'authorId'), toId(msg.postId, 'postId')),
   'lr:collectionSimple': (msg) =>
@@ -487,6 +588,7 @@ async function relayReply(msg, sender) {
   if (msg.article?.authorId !== article.authorId || msg.article?.postId !== article.postId)
     throw Error('Article changed');
   const deliver = (payload) => chrome.tabs.sendMessage(sender.tab.id, payload);
+  await checkPause();
   if (msg.type === 'lr:probe') {
     const reply = await deliver({ type: 'lr:frameProbe', article }).catch(() => null);
     return reply?.token || null;
@@ -502,6 +604,8 @@ async function relayReply(msg, sender) {
   const { id, authorId, root } = msg.target;
   if (![id, authorId, root].every((x) => typeof x === 'string' && /^[1-9]\d*$/.test(x)))
     throw Error('Invalid target');
+  await reserve();
+  for (const key of memo.keys()) if (key.includes('/comment/')) memo.delete(key);
   return deliver({
     type: 'lr:framePublish',
     article,

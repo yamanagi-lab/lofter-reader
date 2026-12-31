@@ -36,10 +36,16 @@ const LR_REPLIES = (() => {
   }
 
   async function page(postId, offset, signal) {
+    const gate = await chrome.runtime.sendMessage({ type: 'lr:slot' });
+    if (!gate?.ok)
+      throw Object.assign(Error(gate?.error?.message || '网络请求已暂停'), {
+        code: gate?.error?.code || 'BUSY',
+      });
+    signal.throwIfAborted();
     const response = await fetch(location.origin + '/dwr/call/plaincall/PostBean.getPostResponses.dwr', {
       method: 'POST',
       credentials: 'omit',
-      redirect: 'error',
+      redirect: 'manual',
       cache: 'no-store',
       referrerPolicy: 'same-origin',
       signal: AbortSignal.any
@@ -58,6 +64,13 @@ const LR_REPLIES = (() => {
         batchId: '1',
       }),
     });
+    if (response.status === 429 || response.type === 'opaqueredirect') {
+      await chrome.runtime.sendMessage({
+        type: 'lr:limited',
+        retryAfter: response.headers.get('Retry-After'),
+      });
+      throw Object.assign(Error('检测到访问限制，插件已暂停联网。'), { code: 'RATE_LIMIT' });
+    }
     if (!response.ok) throw Error('Comment list unavailable');
     return parse(await response.text(), postId);
   }
@@ -81,14 +94,14 @@ const LR_REPLIES = (() => {
       const collect = () =>
         rows.get(id)?.pid === pid ? [...rows.values()].filter((r) => r.root === id && r.content) : [];
       let items = collect();
-      for (let i = 0; i < 10 && !end && items.length < total && !controller.signal.aborted; i++) {
+      if (!end && items.length < total && !controller.signal.aborted) {
         try {
           pending ??= next().finally(() => {
             pending = null;
           });
           await pending;
-        } catch {
-          break;
+        } catch (err) {
+          if (err.code === 'RATE_LIMIT' || err.code === 'BUSY') throw err;
         }
         items = collect();
       }
@@ -133,17 +146,19 @@ const LR_REPLIES = (() => {
     return matches.length === 1 ? { id: matches[0].id } : null;
   }
   async function verifiedSend(postId, target, text, submit) {
-    const first = () => page(postId, 0, AbortSignal.timeout(6000)).catch(() => null);
-    const before = await first();
-    const result = await submit().catch(() => null);
-    if (result || !before?.length) return result;
-    for (const delay of [300, 1200]) {
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      const after = await first();
-      const found = after && matchNew(before, after, target, text);
-      if (found) return found;
+    const first = () => page(postId, 0, AbortSignal.timeout(12000));
+    let before;
+    try {
+      before = await first();
+    } catch (err) {
+      return { error: err.code === 'RATE_LIMIT' ? err.message : '未能核对当前评论，未发送。' };
     }
-    return null;
+    const result = await submit().catch((err) =>
+      ['BUSY', 'RATE_LIMIT'].includes(err.code) ? { error: err.message } : null,
+    );
+    if (result || !before.length) return result;
+    const after = await first().catch(() => null);
+    return after && matchNew(before, after, target, text);
   }
   return { parse, create, matchNew, verifiedSend };
 })();

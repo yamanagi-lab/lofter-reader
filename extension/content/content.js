@@ -94,6 +94,7 @@
             return;
           }
           const e = resp.error || {};
+          if (e.code === 'RATE_LIMIT' && mounted) showNotice(e.message);
           reject(
             Object.assign(new Error(e.message || '请求失败，请稍后重试'), {
               code: e.code || 'UNKNOWN',
@@ -773,11 +774,11 @@
 
     const dStatus = s.detailStatus;
     const hasCollection = !!(s.detail && s.detail.collectionId);
-    const tocVisible = (dStatus === 'ok' && hasCollection) || dStatus === 'error';
+    const tocVisible = dStatus !== 'ok' || hasCollection;
     refs.tocBtn.hidden = !tocVisible;
     refs.tocBtn.classList.toggle('is-error', dStatus === 'error');
     refs.tocBtn.setAttribute('aria-pressed', s.tocOpen ? 'true' : 'false');
-    refs.tocBtn.disabled = false;
+    refs.tocBtn.disabled = dStatus === 'loading';
     refs.tocBtn.title =
       dStatus === 'error'
         ? `目录信息加载失败，点击重试${s.detailError ? `：${s.detailError.message}` : ''}`
@@ -868,7 +869,7 @@
     if (host) host.dataset.lrArticle = article.key;
 
     updateToolbar();
-    loadDetail(S);
+    restoreLocal(S);
     reading.restore();
   }
 
@@ -905,6 +906,32 @@
   /* 文章详情                                                          */
   /* ================================================================ */
 
+  // Use only local metadata on entry. A normal visit must not query LOFTER.
+  async function restoreLocal(s) {
+    const store = await storageGet(null);
+    if (store['lr.pauseUntil'] > Date.now() && S === s)
+      showNotice('访问保护中，插件暂停联网至 ' + new Date(store['lr.pauseUntil']).toLocaleString());
+    if (S !== s || !settings.resumeEnabled || s.detailStatus !== 'idle') return;
+    const nav = sessionGetJson(SESSION_NAV_FROM_TOC);
+    const fromToc = nav?.postId === s.article.postId;
+    const rec = fromToc
+      ? nav
+      : Object.entries(store).find(
+          ([k, v]) => k.startsWith(RESUME_PREFIX) && v?.postId === s.article.postId,
+        )?.[1];
+    if (!/^[1-9]\d{0,19}$/.test(rec?.collectionId)) return;
+    s.localResume = {
+      collectionId: String(rec.collectionId),
+      title: typeof rec.title === 'string' ? rec.title : '',
+    };
+    s.resumeKey = resumeKey(rec.collectionId);
+    if (fromToc) {
+      sessionRemove(SESSION_NAV_FROM_TOC);
+      s.readingStarted = true;
+      scheduleInitialSave(s);
+    } else if (!(await maybeRestoreFromTarget(s)) && S === s && !s.readingStarted) await prepareResumeCard(s);
+  }
+
   async function loadDetail(s) {
     s.detailSeq += 1;
     const token = s.detailSeq;
@@ -924,6 +951,7 @@
       if (S !== s || token !== s.detailSeq) return;
       s.detailStatus = 'error';
       s.detailError = err;
+      showNotice(err.message || '无法读取文章信息');
       s.detail = null;
       updateToolbar();
     }
@@ -933,22 +961,8 @@
     if (S !== s || s.detailStatus !== 'ok' || !s.detail) return;
     const hasCollection = !!s.detail.collectionId;
 
-    const navFromToc = sessionGet(SESSION_NAV_FROM_TOC);
-    const fromToc = navFromToc === s.article.postId;
-    if (fromToc) sessionRemove(SESSION_NAV_FROM_TOC);
-
     if (!hasCollection) return;
     s.resumeKey = resumeKey(s.detail.collectionId);
-
-    if (fromToc) {
-      s.readingStarted = settings.resumeEnabled;
-      // 由目录连续翻章而来：保留目录开启状态；不弹「继续阅读」
-      await openToc({ auto: true });
-      if (S !== s) return;
-      scheduleInitialSave(s);
-      return;
-    }
-
     const restored = await maybeRestoreFromTarget(s);
     if (S !== s || !enabled) return;
     if (!restored && !s.readingStarted) await prepareResumeCard(s);
@@ -993,13 +1007,18 @@
     return typeof name === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(name);
   }
 
-  function onTocButtonClick() {
+  async function onTocButtonClick() {
     const s = S;
     if (!s) return;
-    if (s.detailStatus === 'error') {
+    if (s.detailStatus === 'loading') return;
+    if (s.detailStatus !== 'ok') {
       hideNotice();
-      loadDetail(s);
-      return;
+      await loadDetail(s);
+      if (S !== s || !s.detail) return;
+      if (!s.detail.collectionId) {
+        showNotice('本文未收录在合集中');
+        return;
+      }
     }
     if (s.tocOpen) closeToc({ returnFocus: true });
     else openToc({ auto: false });
@@ -1181,7 +1200,11 @@
           showNotice('这一章的地址不完整，暂时无法跳转', [], { autoHide: 4000 });
           return;
         }
-        sessionSet(SESSION_NAV_FROM_TOC, item.postId);
+        sessionSetJson(SESSION_NAV_FROM_TOC, {
+          postId: item.postId,
+          collectionId: s.detail.collectionId,
+          title: item.title || '',
+        });
         window.location.assign(url);
       });
       frag.append(h('li', { class: 'lr-toc-li' }, a));
@@ -1319,12 +1342,12 @@
   /* 段评：计数与气泡                                                  */
   /* ================================================================ */
 
-  function onCmtButtonClick() {
+  async function onCmtButtonClick() {
     const s = S;
     if (!s || s.countsLoading || s.detailStatus === 'loading') return;
     if (s.detailStatus !== 'ok') {
-      loadDetail(s);
-      return;
+      await loadDetail(s);
+      if (S !== s || s.detailStatus !== 'ok') return;
     }
     if (s.commentsEnabled && s.countsError) {
       // 错误状态点击 = 重试
@@ -1505,6 +1528,8 @@
     s.listError = null;
     s.listPartialError = null;
     s.listItems = [];
+    s.listOffset = 0;
+    s.hasMore = false;
     s.listExpected = (s.counts && s.counts.counts && s.counts.counts[pid]) || 0;
     s.listQuote = paragraphQuote(s, pid, el);
 
@@ -1521,60 +1546,43 @@
   }
 
   async function loadCommentsList(s, pid, seq) {
-    const expected = s.listExpected || 0;
-    const all = [];
-    const seen = new Set();
-    let offset = 0;
-    let pages = 0;
-    let partialError = null;
-
+    if (s.paging === seq) return;
+    s.paging = seq;
+    const all = s.listItems;
+    const seen = new Set(all.map((c) => c.id));
     try {
-      while (pages < 30) {
-        if (S !== s || seq !== s.listSeq) return;
-        let page;
-        try {
-          page = await send('lr:commentList', {
-            authorId: s.article.authorId,
-            postId: s.article.postId,
-            pid,
-            offset,
-          });
-        } catch (err) {
-          if (all.length === 0) throw err;
-          partialError = err;
-          break;
-        }
-        if (S !== s || seq !== s.listSeq) return;
-        const items = page && Array.isArray(page.items) ? page.items : [];
-        if (items.length === 0) break;
-        let added = 0;
-        for (const c of items) {
-          if (!c || !c.id) continue;
-          if (seen.has(c.id)) continue;
-          seen.add(c.id);
-          all.push(c);
-          added += 1;
-        }
-        offset += items.length;
-        pages += 1;
-        if (added === 0) break;
-        if (expected > 0 && all.length >= expected) break;
-        if (pages >= 30) break;
-      }
+      const page = await send('lr:commentList', {
+        authorId: s.article.authorId,
+        postId: s.article.postId,
+        pid,
+        offset: s.listOffset,
+      });
       if (S !== s || seq !== s.listSeq) return;
-      s.listItems = all;
-      s.listPartialError = partialError;
+      const before = all.length;
+      for (const item of page.items) {
+        if (!item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        all.push(item);
+      }
+      s.listOffset += page.rawCount;
+      s.hasMore = all.length > before && all.length < s.listExpected && s.listOffset <= 5000;
       s.listStatus = 'ok';
-      s.listError = null;
-      renderCommentsHeader(s);
-      renderCommentsBody(s);
+      s.listPartialError = null;
     } catch (err) {
       if (S !== s || seq !== s.listSeq) return;
-      s.listStatus = 'error';
-      s.listError = err;
-      renderCommentsHeader(s);
-      renderCommentsBody(s);
+      if (all.length) {
+        s.listPartialError = err;
+        s.hasMore = true;
+      } else {
+        s.listError = err;
+        s.listStatus = 'error';
+      }
+    } finally {
+      if (s.paging === seq) s.paging = null;
     }
+    if (S !== s || seq !== s.listSeq) return;
+    renderCommentsHeader(s);
+    renderCommentsBody(s);
   }
 
   function closeComments(opts = {}) {
@@ -1606,7 +1614,7 @@
     } else if (s.listStatus === 'error') {
       refs.cmtTitle.textContent = '评论加载失败';
     } else if (s.listStatus === 'ok') {
-      const n = s.listItems.length || s.listExpected;
+      const n = Math.max(s.listItems.length, s.listExpected);
       refs.cmtTitle.textContent = `${n} 条评论`;
     } else {
       refs.cmtTitle.textContent = '段落评论';
@@ -1675,18 +1683,23 @@
         return;
       }
       for (const c of s.listItems) body.append(renderComment(c));
-      if (s.listPartialError) {
+      if (s.hasMore) {
+        const more = h('button', {
+          class: 'lr-retry-link',
+          type: 'button',
+          text: s.listPartialError ? '重试本页' : '加载更多',
+          onclick: async () => {
+            if (S !== s || s.listPid !== pid) return;
+            more.disabled = true;
+            await loadCommentsList(s, pid, s.listSeq);
+          },
+        });
         body.append(
           h(
             'div',
             { class: 'lr-cmt-footnote' },
-            h('span', { text: `已加载 ${s.listItems.length} 条，部分评论未能取回` }),
-            h('button', {
-              class: 'lr-retry-link',
-              type: 'button',
-              text: '重新加载',
-              onclick: () => retryComments(s, pid),
-            }),
+            h('span', { text: s.listPartialError?.message || '已加载 ' + s.listItems.length + ' 条' }),
+            more,
           ),
         );
       }
@@ -1701,6 +1714,8 @@
     s.listError = null;
     s.listPartialError = null;
     s.listItems = [];
+    s.listOffset = 0;
+    s.hasMore = false;
     s.listExpected = (s.counts && s.counts.counts && s.counts.counts[pid]) || s.listExpected || 0;
     renderCommentsHeader(s);
     renderCommentsBody(s);
@@ -1715,6 +1730,7 @@
       let token = await send('lr:probe', { article });
       if (!token) {
         // Some themes lazy-load the native comment section only at the footer.
+        await send('lr:slot');
         frame = h('iframe', {
           hidden: true,
           src: 'https://www.lofter.com/comment.do?pid=' + postId + '&bid=' + authorId,
@@ -1828,7 +1844,8 @@
       let result;
       try {
         result = await publishReply(s, c, root, text);
-      } catch {
+      } catch (err) {
+        if (['RATE_LIMIT', 'BUSY'].includes(err.code)) result = { error: err.message };
         /* Delivery may have succeeded. Never retry automatically. */
       }
       s.sending = null;
@@ -1837,14 +1854,14 @@
         s.drafts.delete(c.id);
         s.threadCache?.dispose();
         s.threadCache = null;
-        s.previewQuery = null;
+
         if (s.listPid === pid && article.isConnected) {
           root.replyCount = Math.max(root.replyCount, root.replies.length) + 1;
           root.replies.push({ id: result.id, author: '我', content: text, to: c === root ? '' : c.author });
           const fresh = renderComment(root);
           card.replaceWith(fresh);
           fresh.append(h('div', { role: 'status', class: 'lr-c-foot', text: '回复已发布' }));
-          fresh.querySelector('.lr-preview')?.click();
+          // Do not launch another page scan after a successful write.
         }
         return;
       }
@@ -1898,25 +1915,20 @@
         box.dataset.loading = '1';
         box.textContent = '正在查找回复…';
         s.threadCache ??= LR_REPLIES.create(s.article);
-        const replies = await s.threadCache.get(c.id, pid, total);
+        let replies;
+        try {
+          replies = c.replies.length >= total ? [] : await s.threadCache.get(c.id, pid, total);
+        } catch (err) {
+          delete box.dataset.loading;
+          box.textContent = err.message || '读取失败，请稍后重试';
+          return;
+        }
         if (S !== s || s.listPid !== pid || !article.isConnected) return;
         const found = new Map(replies.map((r) => [String(r.id), r]));
         const merge = (items) => {
           for (const r of items) if (!found.has(String(r.id))) found.set(String(r.id), r);
         };
         merge(c.replies);
-        if (found.size < total) {
-          try {
-            s.previewQuery ??= send('lr:previews', {
-              authorId: s.article.authorId,
-              postId: s.article.postId,
-            });
-            const previews = await s.previewQuery;
-            for (const row of previews) if (row.id === c.id && row.pid === pid) merge(row.replies);
-          } catch {
-            s.previewQuery = null;
-          }
-        }
         if (S !== s || s.listPid !== pid || !article.isConnected) return;
         delete box.dataset.loading;
         box.replaceChildren();
@@ -2015,7 +2027,8 @@
 
   function savePositionNow(force = false) {
     const s = S;
-    if (!s || !enabled || !s.detail || s.detailStatus !== 'ok' || !s.detail.collectionId) return;
+    const info = s?.detail || s?.localResume;
+    if (!s || !enabled || !info?.collectionId) return;
     if (!settings.resumeEnabled || !s.readingStarted || s.resumeRecord) return;
     if (!force && Date.now() < s.suppressSaveUntil) return;
     if (!document.documentElement) return;
@@ -2030,15 +2043,15 @@
 
     const rec = {
       v: 1,
-      collectionId: s.detail.collectionId,
+      collectionId: (s.detail || s.localResume).collectionId,
       postId: s.article.postId,
       url: `${location.origin}${location.pathname}`,
-      title: s.detail.title || '',
+      title: info.title || '',
       pid: pid || '',
       ratio,
       updatedAt: Date.now(),
     };
-    storageSet({ [resumeKey(s.detail.collectionId)]: rec });
+    storageSet({ [resumeKey((s.detail || s.localResume).collectionId)]: rec });
   }
 
   async function prepareResumeCard(s) {
@@ -2046,7 +2059,7 @@
       hideResumeCard();
       return;
     }
-    const colId = s.detail.collectionId;
+    const colId = (s.detail || s.localResume).collectionId;
     const key = resumeKey(colId);
     s.resumeKey = key;
     const seq = ++s.resumeSeq;
@@ -2090,7 +2103,7 @@
   async function maybeRestoreFromTarget(s) {
     const target = sessionGetJson(SESSION_RESUME_TARGET);
     if (!settings.resumeEnabled || !target || typeof target !== 'object') return false;
-    const colId = s.detail.collectionId;
+    const colId = (s.detail || s.localResume).collectionId;
     if (String(target.postId) !== s.article.postId || String(target.collectionId) !== String(colId))
       return false;
     sessionRemove(SESSION_RESUME_TARGET);
@@ -2280,6 +2293,9 @@
 
   function onStorageChanged(changes, area) {
     if (area !== 'local') return;
+    const until = changes['lr.pauseUntil']?.newValue;
+    if (mounted && until > Date.now())
+      showNotice('检测到访问限制，插件暂停联网至 ' + new Date(until).toLocaleString());
     if (changes[SETTINGS_KEY]) {
       const v = changes[SETTINGS_KEY].newValue;
       settings = { resumeEnabled: !(v && v.resumeEnabled === false) };

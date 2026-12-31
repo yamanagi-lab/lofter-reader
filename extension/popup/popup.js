@@ -51,6 +51,13 @@ async function refresh() {
   $('openDiagnostic').disabled = !status?.article;
   $('openDiagnostic').title = status?.article ? '检查当前文章' : '请先打开一篇文章';
   renderPageState();
+  const until=(await storageGet('lr.pauseUntil'))['lr.pauseUntil'];
+  if(until>Date.now()){
+    $('openDiagnostic').disabled=true;
+    $('pageStateText').textContent='插件联网已暂停';
+    $('openDiagnostic').title='暂停至 '+new Date(until).toLocaleString();
+    $('pageHint').textContent='保护期至 '+new Date(until).toLocaleString()+'，到时不会自动重试。';
+  }
   await refreshResume();
 }
 
@@ -96,7 +103,8 @@ function renderPageState() {
   }
 
   let sub = [];
-  if (status.hasCollection) sub.push('合集目录可用');
+  if (status.detailStatus==='idle') sub.push('点击目录或段评后才联网读取');
+  else if (status.hasCollection) sub.push('合集目录可用');
   else if (status.detailStatus === 'error') sub.push('文章信息读取失败，目录暂不可用');
   else if (status.detailStatus === 'ok') sub.push('本文不在合集内，段评可独立使用');
   if (status.commentsEnabled && status.countsError) sub.push('段评加载失败');

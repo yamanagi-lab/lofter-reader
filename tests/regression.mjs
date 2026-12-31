@@ -145,6 +145,8 @@ test('article pages shared across clicks, retry preserves rows and validates roo
     ];
   });
   await Promise.all([cache.get('1', 'p', 2), cache.get('1', 'p', 2)]);
+  assert.deepEqual(calls, [0]);
+  await cache.get('1', 'p', 2);
   const list = await cache.get('1', 'p', 2);
   assert.equal(list.length, 2);
   assert.equal(list[1].to, 'Alice');
@@ -173,7 +175,7 @@ test('only acknowledge a positive receipt bound to this post and parent', async 
     fetch: async (url, opts) => {
       calls++;
       assert.equal(opts.credentials, 'same-origin');
-      assert.equal(opts.redirect, 'error');
+      assert.equal(opts.redirect, 'manual');
       assert.equal(url, 'https://example.lofter.com/dwr/call/plaincall/PostBean.addPostResponse.dwr');
       return { ok: true, text: async () => raw };
     },
@@ -214,4 +216,130 @@ test('nested receipts must bind both root and target', () => {
   assert.equal(api.receipt(raw, '2', '5', '3').id, '8');
   assert.equal(api.receipt(raw, '2', '6', '3'), null);
   assert.equal(api.receipt(raw, '2', '5', '4'), null);
+});
+
+function offlineWorker(store = {}, status = 200, body = '{"code":0}') {
+  const times = [];
+  let now = 1700000000000;
+  class Clock extends Date {
+    static now() {
+      return now;
+    }
+  }
+  const ctx = vm.createContext({
+    Date: Clock,
+    URLSearchParams,
+    AbortController,
+    setTimeout(fn, delay) {
+      if (delay < 15000) {
+        now += delay;
+        queueMicrotask(fn);
+      }
+    },
+    clearTimeout() {},
+    chrome: {
+      runtime: { onMessage: { addListener() {} } },
+      storage: {
+        local: { get: async () => ({ ...store }), set: async (data) => Object.assign(store, data) },
+      },
+    },
+    fetch: async (url, opts) => {
+      times.push(now);
+      assert.equal(opts.redirect, 'manual');
+      return {
+        ok: status === 200,
+        status,
+        type: status === 0 ? 'opaqueredirect' : 'basic',
+        headers: { get: () => (status === 429 ? '7200' : null) },
+        text: async () => body,
+      };
+    },
+  });
+  vm.runInContext(read('background.js'), ctx);
+  return { ctx, times, advance: (ms) => (now += ms) };
+}
+
+test('deduplication, spacing, expiry and cross-worker time gate', async () => {
+  const store = {};
+  const { ctx, times, advance } = offlineWorker(store);
+  await Promise.all([
+    ctx.requestJson('/comment/a'),
+    ctx.requestJson('/comment/a'),
+    ctx.requestJson('/comment/b'),
+  ]);
+  assert.equal(times.length, 2);
+  assert.equal(times[1] - times[0], 2000);
+  await ctx.requestJson('/comment/a');
+  assert.equal(times.length, 2);
+  advance(31000);
+  await ctx.requestJson('/comment/a');
+  assert.equal(times.length, 3);
+  const restarted = offlineWorker(store);
+  restarted.advance(times[2] - times[0]);
+  await restarted.ctx.reserve();
+  assert.ok(store['lr.nextRequest'] >= times[2] + 4000);
+});
+
+for (const [status, body] of [
+  [429, ''],
+  [0, ''],
+  [200, '{"code":429}'],
+  [200, '{"meta":{"msg":"访问过于频繁"}}'],
+]) {
+  test('pause shared by all tabs on ' + status + ' ' + body, async () => {
+    const store = {};
+    const { ctx, times } = offlineWorker(store, status, body);
+    await assert.rejects(ctx.requestJson('/article'), { code: 'RATE_LIMIT' });
+    assert.equal(times.length, 1);
+    const duration = store['lr.pauseUntil'] - times[0];
+    assert.equal(duration, status === 429 ? 7200000 : 3600000);
+    const other = offlineWorker(store);
+    await assert.rejects(other.ctx.requestJson('/different'), { code: 'RATE_LIMIT' });
+    await assert.rejects(other.ctx.reserve(), { code: 'RATE_LIMIT' });
+    other.advance(duration + 1);
+    assert.equal(other.times.length, 0);
+    await other.ctx.requestJson('/different');
+    assert.equal(other.times.length, 1);
+  });
+}
+
+test('rate page signals pause without fetching or reloading', async () => {
+  const { ctx, times } = offlineWorker();
+  const window = {};
+  window.top = window;
+  let paused;
+  vm.runInNewContext(read('content/rate-limit.js'), {
+    window,
+    location: { pathname: '/front/blog/post-redirect/rate-limiting' },
+    chrome: {
+      runtime: {
+        sendMessage(msg) {
+          assert.equal(msg.type, 'lr:limited');
+          return (paused = ctx.pauseRequests());
+        },
+      },
+    },
+  });
+  await paused;
+  await assert.rejects(ctx.reserve(), { code: 'RATE_LIMIT' });
+  assert.deepEqual(times, []);
+});
+
+test('blocked reply preflight never submits', async () => {
+  let sent = 0;
+  const api = vm.runInNewContext(read('content/replies.js') + ';LR_REPLIES', {
+    AbortSignal,
+    chrome: {
+      runtime: { sendMessage: async () => ({ ok: false, error: { code: 'RATE_LIMIT', message: '暂停' } }) },
+    },
+  });
+  assert.equal(
+    (
+      await api.verifiedSend('1', {}, 'test', async () => {
+        sent++;
+      })
+    ).error,
+    '暂停',
+  );
+  assert.equal(sent, 0);
 });

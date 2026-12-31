@@ -289,12 +289,12 @@ async function runAll() {
     }
   }
 
-  // ---------- 5. 段评详情与翻页 ----------
+  // ---------- 5. 段评详情（仅首页） ----------
   {
     const pid = ctx.testPid;
     const expected = ctx.testExpected;
     const slot = addItem(results, {
-      title: '段评详情与翻页',
+      title: '段评详情（仅首页）',
       api: `GET comment/pCommentList.json?pid=${pid || '—'}`,
       status: 'run',
     });
@@ -304,46 +304,17 @@ async function runAll() {
       addNotes(slot.card, [{ text: '没有可用于验证的段落评论', kind: 'info' }]);
     } else {
       const start = performance.now();
-      const all = [];
-      const seen = new Set();
-      let offset = 0;
-      let pages = 0;
-      let rawTotal = 0;
-      let failure = null;
-      let firstAuthor = '';
-      let tailCount = 0;
+      let all = [],
+        failure = null;
       try {
-        while (pages < 30) {
-          const page = await api({
-            type: 'lr:commentList',
-            authorId: SAMPLE.authorId,
-            postId: SAMPLE.postId,
-            pid,
-            offset,
-          });
-          const items = page.items || [];
-          if (items.length === 0) break;
-          rawTotal += items.length;
-          for (const c of items) {
-            if (!seen.has(c.id)) {
-              seen.add(c.id);
-              all.push(c);
-            }
-          }
-          if (!firstAuthor && items[0]) firstAuthor = items[0].author;
-          offset += items.length;
-          pages += 1;
-          if (expected > 0 && all.length >= expected) break;
-        }
-        // 越界 offset 应返回 0 条
-        const tail = await api({
+        const page = await api({
           type: 'lr:commentList',
           authorId: SAMPLE.authorId,
           postId: SAMPLE.postId,
           pid,
-          offset: expected > 0 ? expected : offset,
+          offset: 0,
         });
-        tailCount = (tail.items || []).length;
+        all = page.items || [];
       } catch (err) {
         failure = err;
       }
@@ -355,15 +326,11 @@ async function runAll() {
         addNotes(slot.card, [{ text: `请求失败：${errorText(failure)}`, kind: 'bad' }]);
         failed += 1;
       } else {
-        const pass = expected > 0 ? all.length >= expected && tailCount === 0 : all.length > 0;
+        const pass = all.length > 0;
         slot.badge.className = `dg-badge ${pass ? 'is-ok' : 'is-bad'}`;
         slot.badge.textContent = pass ? '通过' : '失败';
         slot.apiLine.append(el('span', { class: 'dg-item-time', text: `${ms} ms` }));
-        const notes = [
-          `预期 ${expected} 条，按 offset 翻页取回 ${all.length} 条（原始 ${rawTotal} 条，跨页去重后 ${seen.size} 条，共请求 ${pages + 1} 次）`,
-          `越界 offset=${expected} 返回 ${tailCount} 条`,
-        ];
-        if (firstAuthor) notes.push(`首条评论作者：${firstAuthor}`);
+        const notes = ['仅检查首页，返回 ' + all.length + ' 条，不自动翻页。'];
         if (all.length > expected)
           notes.push({
             text: `取回数量多于计数（${all.length} > ${expected}），请留意计数延迟`,
@@ -457,7 +424,7 @@ $('runBtn').addEventListener('click', () => {
   if (!$('runBtn').disabled) runAll();
 });
 
-if (ids) runAll();
+if (ids) $('summaryText').textContent = '自检需要联网，请仅在需要时点击运行。';
 else {
   $('runBtn').disabled = true;
   $('summaryText').textContent = '请在文章页通过扩展弹窗打开自检';
