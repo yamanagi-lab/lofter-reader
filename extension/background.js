@@ -4,8 +4,9 @@
  * LOFTER 阅读增强 · 后台 service worker
  *
  * 职责边界（与方案书「数据与权限」一致）：
- *  1. 只接受预设的 6 种只读查询类型（文章详情 / 合集目录 / 作者合集列表 / 段评计数 / 段评列表 / 回复预览）；
+ *  1. 网络请求限于预设的 6 种只读查询类型（文章详情 / 合集目录 / 作者合集列表 / 段评计数 / 段评列表 / 回复预览）；
  *  2. 所有参数都按白名单校验（纯数字 ID、p_ 开头的段落 ID、范围内的 offset）；
+ *  另在同标签页内转发已确认的回复给原站评论框，后台不发送登录请求。
  *  3. 请求目标写死为 https://api.lofter.com，不接收调用方传入的 URL；
  *  4. 显式 credentials: 'omit'，不读取、不携带任何登录凭证，不申请 Cookie 权限；
  *  5. 不落盘缓存：目录缓存由内容脚本按页面生命周期短暂持有，评论只留在页面内存。
@@ -477,6 +478,39 @@ function errorPayload(err) {
   return { code: 'UNKNOWN', message: '请求失败，请稍后重试', status: 0 };
 }
 
+// Select exactly one matching comment frame in the sender's tab. Only the probe
+// can be repeated; a missing response after dispatch does not mean failure.
+async function relayReply(msg, sender) {
+  const path = /^https:\/\/[\w.-]+\.lofter\.com\/post\/([a-f0-9]+)_([a-f0-9]+)(?:[/?#]|$)/i.exec(sender.url);
+  if (!sender.tab || sender.frameId !== 0 || !path) throw Error('Invalid article');
+  const article = { authorId: BigInt('0x' + path[1]).toString(), postId: BigInt('0x' + path[2]).toString() };
+  if (msg.article?.authorId !== article.authorId || msg.article?.postId !== article.postId)
+    throw Error('Article changed');
+  const deliver = (payload) => chrome.tabs.sendMessage(sender.tab.id, payload);
+  if (msg.type === 'lr:probe') {
+    const reply = await deliver({ type: 'lr:frameProbe', article }).catch(() => null);
+    return reply?.token || null;
+  }
+  if (
+    typeof msg.token !== 'string' ||
+    !msg.token ||
+    typeof msg.text !== 'string' ||
+    !msg.text.trim() ||
+    msg.text.length > 400
+  )
+    throw Error('Invalid reply');
+  const { id, authorId, root } = msg.target;
+  if (![id, authorId, root].every((x) => typeof x === 'string' && /^[1-9]\d*$/.test(x)))
+    throw Error('Invalid target');
+  return deliver({
+    type: 'lr:framePublish',
+    article,
+    target: { id, authorId, root },
+    text: msg.text,
+    token: msg.token,
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('lr:')) {
     return undefined;
@@ -485,7 +519,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: false, error: { code: 'FORBIDDEN', message: '来源不受信任', status: 0 } });
     return undefined;
   }
-  const handler = handlers[msg.type];
+  const handler =
+    msg.type === 'lr:probe' || msg.type === 'lr:publish'
+      ? (request) => relayReply(request, sender)
+      : handlers[msg.type];
   if (!handler) {
     sendResponse({ ok: false, error: { code: 'UNKNOWN_TYPE', message: '不支持的查询类型', status: 0 } });
     return undefined;

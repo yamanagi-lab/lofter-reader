@@ -308,6 +308,7 @@ const LR_VIEW = (() => {
     .lr-replies { margin-top: 8px; padding: 8px 10px; background: var(--lr-panel-2); border-radius: 10px; display: flex; flex-direction: column; gap: 7px; }
     .lr-reply { font-size: 12.5px; line-height: 1.6; color: var(--lr-ink-2); overflow-wrap: anywhere; }
     .lr-reply b { color: var(--lr-ink); font-weight: 600; }
+    .lr-reply > .lr-compose-open { margin-left: 8px; }
     .lr-target { font-size: 12px; color: var(--lr-ink-2); overflow-wrap: anywhere; }
     .lr-cmt-footnote {
       display: flex;

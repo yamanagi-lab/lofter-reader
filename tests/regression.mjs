@@ -185,3 +185,33 @@ test('only acknowledge a positive receipt bound to this post and parent', async 
   assert.equal(api.receipt('login', '2', '3'), null);
   assert.ok(api.receipt(raw.replace('id=8', 'id=-100'), '2', '3').error);
 });
+
+test('readback requires a single new reply to the exact target above the old boundary', () => {
+  const target = { id: '3', root: '1' };
+  const row = { id: '4', root: '1', target: '3', content: 'A&amp;B<br>好' };
+  const before = [row],
+    fresh = { ...row, id: '5' };
+  const match = (after) => threads.matchNew(before, after, target, 'A&B\n好');
+  assert.equal(match([fresh, row]).id, '5');
+  for (const after of [
+    [row],
+    [fresh],
+    [row, fresh],
+    [fresh, { ...fresh, id: '6' }, row],
+    [{ ...fresh, target: '0' }, row],
+    [{ ...fresh, root: '8' }, row],
+  ])
+    assert.equal(match(after), null);
+  assert.equal(
+    threads.matchNew(before, [{ ...fresh, target: '0' }, row], { id: '1', root: '1' }, 'A&B\n好').id,
+    '5',
+  );
+});
+test('nested receipts must bind both root and target', () => {
+  const api = vm.runInNewContext(read('content/publish.js') + ';LR_PUBLISH');
+  const raw =
+    "s0.id=8;s0.postId=2;s0.replyToResponseId=3;s0.replyToL2ResponseId=5;dwr.engine._remoteHandleCallback('1','0',s0);";
+  assert.equal(api.receipt(raw, '2', '5', '3').id, '8');
+  assert.equal(api.receipt(raw, '2', '6', '3'), null);
+  assert.equal(api.receipt(raw, '2', '5', '4'), null);
+});

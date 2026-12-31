@@ -39,12 +39,12 @@ const LR_PUBLISH = (() => {
     return lines.join('\n');
   }
 
-  function receipt(raw, postId, parent) {
+  function receipt(raw, postId, parent, root = parent) {
     const match = /dwr\.engine\._remoteHandleCallback\('1','0',(s\d+)\);\s*$/.exec(raw);
     if (!match) return null;
     const values = {};
     for (const [, key, field, value] of raw.matchAll(
-      /"(?:[^"\\]|\\.)*"|\b(s\d+)\.(id|code|postId|replyToResponseId)=(-?\d+);/g,
+      /"(?:[^"\\]|\\.)*"|\b(s\d+)\.(id|code|postId|replyToResponseId|replyToL2ResponseId)=(-?\d+);/g,
     )) {
       if (key === match[1]) values[field] = value;
     }
@@ -57,7 +57,8 @@ const LR_PUBLISH = (() => {
       };
     if (
       values.postId !== String(postId) ||
-      values.replyToResponseId !== String(parent) ||
+      values.replyToResponseId !== String(root) ||
+      (String(parent) !== String(root) && values.replyToL2ResponseId !== String(parent)) ||
       !/^[1-9]\d*$/.test(values.id)
     )
       return null;
@@ -67,6 +68,7 @@ const LR_PUBLISH = (() => {
   async function send(article, c, text) {
     const res = await fetch(location.origin + '/dwr/call/plaincall/PostBean.addPostResponse.dwr', {
       method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
       mode: 'same-origin',
       credentials: 'same-origin',
       redirect: 'error',
@@ -74,7 +76,8 @@ const LR_PUBLISH = (() => {
       signal: AbortSignal.timeout(15000),
       body: body(article, c, text),
     });
-    return res.ok ? receipt(await res.text(), article.postId, c.id) : null;
+    if (res.status === 401 || res.status === 403) return { error: '请先登录 LOFTER 并检查评论权限。' };
+    return res.ok ? receipt(await res.text(), article.postId, c.id, c.root) : null;
   }
   return { body, receipt, send };
 })();

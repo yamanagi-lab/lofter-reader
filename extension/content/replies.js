@@ -7,7 +7,7 @@ const LR_REPLIES = (() => {
     if (!callback) throw Error('Invalid comment list');
     const objects = new Map();
     const fields = new Set(
-      'id postId pid content publishTime replyToResponseId replyToL2ResponseId anonymousUser publisherMainBlogInfo blogNickName'.split(
+      'id postId pid content publishTime replyToResponseId replyToL2ResponseId anonymousUser publisherMainBlogInfo blogNickName blogId'.split(
         ' ',
       ),
     );
@@ -24,6 +24,7 @@ const LR_REPLIES = (() => {
       const publisher = objects.get(row.publisherMainBlogInfo);
       return {
         id: row.id,
+        authorId: row.anonymousUser === 'true' ? '' : publisher?.blogId,
         pid: row.pid,
         root: row.replyToResponseId,
         target: row.replyToL2ResponseId,
@@ -106,5 +107,43 @@ const LR_REPLIES = (() => {
       dispose: () => controller.abort(),
     };
   }
-  return { parse, create };
+  // Only count rows added above the previous first page. An unrecognized
+  // receipt is never a reason to submit the same reply again.
+  function matchNew(before, after, target, text) {
+    const old = new Set(before.map((row) => row.id));
+    const boundary = after.findIndex((row) => old.has(row.id));
+    if (boundary < 0) return null;
+    const expected = target.id === target.root ? '0' : target.id;
+    const plain = (value) =>
+      String(value)
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&amp;', '&')
+        .replaceAll('\r\n', '\n')
+        .trim();
+    const matches = after
+      .slice(0, boundary)
+      .filter(
+        (row) =>
+          row.root === target.root &&
+          row.target === expected &&
+          (row.content === text || plain(row.content) === text),
+      );
+    return matches.length === 1 ? { id: matches[0].id } : null;
+  }
+  async function verifiedSend(postId, target, text, submit) {
+    const first = () => page(postId, 0, AbortSignal.timeout(6000)).catch(() => null);
+    const before = await first();
+    const result = await submit().catch(() => null);
+    if (result || !before?.length) return result;
+    for (const delay of [300, 1200]) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      const after = await first();
+      const found = after && matchNew(before, after, target, text);
+      if (found) return found;
+    }
+    return null;
+  }
+  return { parse, create, matchNew, verifiedSend };
 })();

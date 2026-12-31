@@ -1707,7 +1707,43 @@
     loadCommentsList(s, pid, seq);
   }
 
-  function attachComposer(article, foot, c) {
+  async function publishReply(s, c, root, text) {
+    const { postId, authorId } = s.article;
+    const article = { postId, authorId };
+    let frame;
+    try {
+      let token = await send('lr:probe', { article });
+      if (!token) {
+        // Some themes lazy-load the native comment section only at the footer.
+        frame = h('iframe', {
+          hidden: true,
+          src: 'https://www.lofter.com/comment.do?pid=' + postId + '&bid=' + authorId,
+        });
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 8000);
+          frame.onload = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          shadow.append(frame);
+        });
+        token = await send('lr:probe', { article });
+      }
+      if (!token) return { error: '未连接到原站评论框，请登录 LOFTER 并打开文末评论后重试。' };
+      if (S !== s || parseArticleUrl(location.href)?.key !== s.article.key)
+        return { error: '文章已切换，未发送。' };
+      const target = { id: String(c.id), authorId: String(c.authorId), root: String(root.id) };
+      return await LR_REPLIES.verifiedSend(postId, target, text, async () => {
+        if (S !== s || parseArticleUrl(location.href)?.key !== s.article.key)
+          return { error: '文章已切换，未发送。' };
+        return send('lr:publish', { article, target, text, token });
+      });
+    } finally {
+      frame?.remove();
+    }
+  }
+
+  function attachComposer(article, foot, c, root = c, card = article) {
     const s = S,
       pid = s.listPid;
     if (!/^[1-9]\d*$/.test(c.authorId) || !/^[1-9]\d*$/.test(c.id)) return;
@@ -1735,7 +1771,8 @@
       input,
       h('div', { class: 'lr-c-foot' }, status, cancel, submit),
     );
-    article.append(panel);
+    if (article === foot) article.append(panel);
+    else foot.after(panel);
     function update() {
       status.textContent = s.uncertain.has(c.id)
         ? '未确认发布结果，请先刷新核对，避免重复发送。'
@@ -1790,7 +1827,7 @@
       status.textContent = '正在发送…';
       let result;
       try {
-        result = await LR_PUBLISH.send(s.article, c, text);
+        result = await publishReply(s, c, root, text);
       } catch {
         /* Delivery may have succeeded. Never retry automatically. */
       }
@@ -1802,10 +1839,10 @@
         s.threadCache = null;
         s.previewQuery = null;
         if (s.listPid === pid && article.isConnected) {
-          c.replyCount = Math.max(c.replyCount, c.replies.length) + 1;
-          c.replies.push({ id: result.id, author: '我', content: text });
-          const fresh = renderComment(c);
-          article.replaceWith(fresh);
+          root.replyCount = Math.max(root.replyCount, root.replies.length) + 1;
+          root.replies.push({ id: result.id, author: '我', content: text, to: c === root ? '' : c.author });
+          const fresh = renderComment(root);
+          card.replaceWith(fresh);
           fresh.append(h('div', { role: 'status', class: 'lr-c-foot', text: '回复已发布' }));
           fresh.querySelector('.lr-preview')?.click();
         }
@@ -1884,16 +1921,16 @@
         delete box.dataset.loading;
         box.replaceChildren();
         for (const r of found.values()) {
-          box.append(
-            h(
-              'div',
-              { class: 'lr-reply' },
-              h('b', { text: r.author }),
-              r.to ? h('span', { class: 'lr-target', text: ' 回复 ' + r.to }) : '',
-              '：',
-              r.content,
-            ),
+          const row = h(
+            'div',
+            { class: 'lr-reply' },
+            h('b', { text: r.author }),
+            r.to ? h('span', { class: 'lr-target', text: ' 回复 ' + r.to }) : '',
+            '：',
+            r.content,
           );
+          box.append(row);
+          attachComposer(row, row, r, c, article);
         }
         if (found.size < total && s.threadCache.exhausted) {
           box.append(
