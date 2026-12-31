@@ -875,6 +875,7 @@
   function teardownArticle() {
     if (!S) return;
     const s = S;
+    S.threadCache?.dispose();
     reading?.leave();
     clearTimeout(scrollSaveTimer);
     scrollSaveTimer = null;
@@ -1745,10 +1746,17 @@
         box.hidden = !box.hidden;
         button.setAttribute('aria-expanded', String(!box.hidden));
         button.textContent = box.hidden ? total + ' 条回复 ›' : '收起回复';
-        if (box.hidden || box.dataset.done) return;
+        if (box.hidden || box.dataset.done || box.dataset.loading) return;
+        box.dataset.loading = '1';
         box.textContent = '正在查找回复…';
-        const found = new Map(c.replies.map((r) => [r.id, r]));
-        let failed = false;
+        s.threadCache ??= LR_REPLIES.create(s.article);
+        const replies = await s.threadCache.get(c.id, pid, total);
+        if (S !== s || s.listPid !== pid || !article.isConnected) return;
+        const found = new Map(replies.map((r) => [String(r.id), r]));
+        const merge = (items) => {
+          for (const r of items) if (!found.has(String(r.id))) found.set(String(r.id), r);
+        };
+        merge(c.replies);
         if (found.size < total) {
           try {
             s.previewQuery ??= send('lr:previews', {
@@ -1756,41 +1764,47 @@
               postId: s.article.postId,
             });
             const previews = await s.previewQuery;
-            for (const row of previews)
-              if (row.id === c.id && row.pid === pid) for (const r of row.replies) found.set(r.id, r);
+            for (const row of previews) if (row.id === c.id && row.pid === pid) merge(row.replies);
           } catch {
             s.previewQuery = null;
-            failed = true;
           }
         }
         if (S !== s || s.listPid !== pid || !article.isConnected) return;
+        delete box.dataset.loading;
         box.replaceChildren();
         for (const r of found.values()) {
-          box.append(h('div', { class: 'lr-reply' }, h('b', { text: r.author }), '：', r.content));
+          box.append(
+            h(
+              'div',
+              { class: 'lr-reply' },
+              h('b', { text: r.author }),
+              r.to ? h('span', { class: 'lr-target', text: ' 回复 ' + r.to }) : '',
+              '：',
+              r.content,
+            ),
+          );
         }
-        if (failed) {
+        if (found.size < total && s.threadCache.exhausted) {
+          box.append(
+            h('span', {
+              class: 'lr-target',
+              text: '已显示 ' + found.size + ' / ' + total + ' 条，其余回复暂不可见',
+            }),
+          );
+        }
+        if (found.size >= total || s.threadCache.exhausted) box.dataset.done = '1';
+        else {
           box.append(
             h('button', {
               type: 'button',
               class: 'lr-preview',
-              text: '预览加载失败，重试',
+              text: '已显示 ' + found.size + ' / ' + total + ' 条，点击继续查找',
               onclick: () => {
                 box.hidden = true;
                 button.click();
               },
             }),
           );
-        } else {
-          box.dataset.done = '1';
-          if (found.size < total)
-            box.append(
-              h('span', {
-                class: 'lr-reply',
-                text: found.size
-                  ? '已显示 ' + found.size + ' / ' + total + ' 条，其余请在 App 查看'
-                  : '网页版只返回了回复数，请在 App 查看内容',
-              }),
-            );
         }
       });
     } else if (foot.childNodes.length) article.append(foot);

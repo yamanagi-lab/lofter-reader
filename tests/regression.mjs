@@ -111,3 +111,44 @@ test('reply previews require matching post, author, paragraph and parent', async
   assert.equal(result[0].replies.length, 1);
   assert.equal(result[0].replies[0].id, '4');
 });
+
+const threads = vm.runInNewContext(read('content/replies.js') + ';LR_REPLIES', { AbortController });
+test('DWR reads only callback rows and treats comment text as data', () => {
+  const text = '";s1.id=0;<img> + 你好';
+  const data =
+    's1.id=9007199254740993;s1.postId=2;s1.content=' +
+    JSON.stringify(text) +
+    ';s1.publisherMainBlogInfo=s2;s2.blogNickName="private";s1.anonymousUser=true;' +
+    "dwr.engine._remoteHandleCallback('1','0',[s1]);";
+  const [item] = threads.parse(data, '2');
+  assert.equal(item.content, text);
+  assert.equal(item.id, '9007199254740993');
+  assert.equal(item.author, '匿名用户');
+  assert.throws(() => threads.parse(data, '3'));
+  assert.throws(() => threads.parse('', '2'));
+});
+
+test('article pages shared across clicks, retry preserves rows and validates root and paragraph', async () => {
+  const calls = [];
+  const cache = threads.create({ postId: '2' }, async (_, offset) => {
+    calls.push(offset);
+    if (!offset)
+      return [
+        { id: '2', root: '1', content: 'A', author: 'Alice', time: 1 },
+        ...Array.from({ length: 49 }, (_, i) => ({ id: String(i + 10) })),
+      ];
+    if (calls.length === 2) throw Error('offline');
+    return [
+      { id: '1', pid: 'p' },
+      { id: '3', root: '1', target: '2', content: 'B', time: 2 },
+      { id: '4', root: '5', target: '2', content: 'C' },
+    ];
+  });
+  await Promise.all([cache.get('1', 'p', 2), cache.get('1', 'p', 2)]);
+  const list = await cache.get('1', 'p', 2);
+  assert.equal(list.length, 2);
+  assert.equal(list[1].to, 'Alice');
+  assert.equal((await cache.get('1', 'wrong', 2)).length, 0);
+  assert.deepEqual(calls, [0, 50, 50]);
+  assert.equal(cache.exhausted, true);
+});
