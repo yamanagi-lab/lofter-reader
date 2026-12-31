@@ -298,6 +298,12 @@ const LR_VIEW = (() => {
     .lr-c-foot { margin-top: 7px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--lr-muted); line-height: 1.5; }
     .lr-c-like::before { content: "♡"; margin-right: 3px; color: #d98a84; }
     .lr-preview {color:var(--lr-accent-strong);padding:3px 0;font-weight:550}
+    .lr-compose { margin-top: 10px; }
+    .lr-compose textarea { box-sizing:border-box; width:100%; resize:vertical; padding:9px; font-family:inherit; font-size:14px; line-height:1.6; color:var(--lr-ink); background:var(--lr-panel); border:1px solid var(--lr-line); border-radius:8px; }
+    .lr-compose textarea:focus { outline:1px solid var(--lr-accent); }
+    .lr-compose [role=status] { flex:1; min-width:55px; }
+    .lr-send { color:white; background:var(--lr-accent-strong); padding:6px 10px; border-radius:12px; }
+    .lr-send:disabled { opacity:.5; cursor:default; }
     .lr-preview:hover {text-decoration:underline}
     .lr-replies { margin-top: 8px; padding: 8px 10px; background: var(--lr-panel-2); border-radius: 10px; display: flex; flex-direction: column; gap: 7px; }
     .lr-reply { font-size: 12.5px; line-height: 1.6; color: var(--lr-ink-2); overflow-wrap: anywhere; }

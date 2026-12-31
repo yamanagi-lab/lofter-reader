@@ -1707,6 +1707,117 @@
     loadCommentsList(s, pid, seq);
   }
 
+  function attachComposer(article, foot, c) {
+    const s = S,
+      pid = s.listPid;
+    if (!/^[1-9]\d*$/.test(c.authorId) || !/^[1-9]\d*$/.test(c.id)) return;
+    s.drafts ??= new Map();
+    s.uncertain ??= new Set();
+    const open = h('button', {
+      class: 'lr-preview lr-compose-open',
+      type: 'button',
+      text: '回复',
+      'aria-expanded': 'false',
+    });
+    foot.append(open);
+    const input = h('textarea', {
+      maxlength: 400,
+      rows: 3,
+      placeholder: '回复 ' + c.author,
+      'aria-label': '回复 ' + c.author,
+    });
+    const status = h('span', { role: 'status' });
+    const cancel = h('button', { type: 'button', class: 'lr-preview', text: '收起' });
+    const submit = h('button', { type: 'button', class: 'lr-send', text: '发布回复' });
+    const panel = h(
+      'div',
+      { class: 'lr-compose', hidden: true },
+      input,
+      h('div', { class: 'lr-c-foot' }, status, cancel, submit),
+    );
+    article.append(panel);
+    function update() {
+      status.textContent = s.uncertain.has(c.id)
+        ? '未确认发布结果，请先刷新核对，避免重复发送。'
+        : input.value.length + ' / 400';
+      submit.disabled =
+        s.uncertain.has(c.id) || !input.value.trim() || input.value.length > 400 || s.sending === c.id;
+    }
+    function toggle() {
+      panel.hidden = !panel.hidden;
+      open.setAttribute('aria-expanded', String(!panel.hidden));
+      if (panel.hidden) {
+        open.focus();
+        return;
+      }
+      input.value = s.drafts.get(c.id) || '';
+      update();
+      input.focus();
+    }
+    open.addEventListener('click', toggle);
+    cancel.addEventListener('click', toggle);
+    input.addEventListener('input', () => {
+      s.drafts.set(c.id, input.value);
+      update();
+    });
+    submit.addEventListener('click', async (e) => {
+      const text = input.value.trim();
+      if (!e.isTrusted || !text || text.length > 400 || submit.disabled) return;
+      if (s.sending) {
+        status.textContent = '上一条还在发送，请稍候';
+        return;
+      }
+      if (
+        S !== s ||
+        s.listPid !== pid ||
+        !article.isConnected ||
+        parseArticleUrl(location.href)?.key !== s.article.key
+      )
+        return;
+      if (
+        !window.confirm(
+          '使用当前 LOFTER 账号公开回复 ' +
+            c.author +
+            '？\n原评论：' +
+            c.content.slice(0, 80) +
+            '\n\n' +
+            text,
+        )
+      )
+        return;
+      s.sending = c.id;
+      input.disabled = submit.disabled = cancel.disabled = open.disabled = true;
+      status.textContent = '正在发送…';
+      let result;
+      try {
+        result = await LR_PUBLISH.send(s.article, c, text);
+      } catch {
+        /* Delivery may have succeeded. Never retry automatically. */
+      }
+      s.sending = null;
+      if (S !== s) return;
+      if (result?.id) {
+        s.drafts.delete(c.id);
+        s.threadCache?.dispose();
+        s.threadCache = null;
+        s.previewQuery = null;
+        if (s.listPid === pid && article.isConnected) {
+          c.replyCount = Math.max(c.replyCount, c.replies.length) + 1;
+          c.replies.push({ id: result.id, author: '我', content: text });
+          const fresh = renderComment(c);
+          article.replaceWith(fresh);
+          fresh.append(h('div', { role: 'status', class: 'lr-c-foot', text: '回复已发布' }));
+          fresh.querySelector('.lr-preview')?.click();
+        }
+        return;
+      }
+      input.disabled = cancel.disabled = open.disabled = false;
+      if (!result?.error) s.uncertain.add(c.id);
+      submit.disabled = !result?.error;
+      status.textContent = result?.error || '未确认发布结果，请先刷新核对，避免重复发送。';
+    });
+  }
+
   function renderComment(c) {
     const name = c.author || 'LOFTER 用户';
     const head = h(
@@ -1807,7 +1918,8 @@
           );
         }
       });
-    } else if (foot.childNodes.length) article.append(foot);
+    } else article.append(foot);
+    attachComposer(article, foot, c);
     return article;
   }
 

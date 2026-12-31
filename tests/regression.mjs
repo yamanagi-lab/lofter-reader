@@ -152,3 +152,36 @@ test('article pages shared across clicks, retry preserves rows and validates roo
   assert.deepEqual(calls, [0, 50, 50]);
   assert.equal(cache.exhausted, true);
 });
+
+test('reply binds the article, author and parent, escapes text, rejects invalid input', () => {
+  const api = vm.runInNewContext(read('content/publish.js') + ';LR_PUBLISH');
+  const post = { postId: '123', authorId: '456' },
+    c = { id: '789', authorId: '101' };
+  const data = api.body(post, c, '你好 & <>\n+');
+  assert.ok(data.includes('c0-e3=string:' + encodeURIComponent('你好 &amp; &lt;&gt;<br>+')));
+  assert.ok(data.includes('c0-e4=number:101\nc0-e5=number:789'));
+  assert.ok(data.includes('replyToResponseId:reference:c0-e5'));
+  for (const invalid of ['   ', 'x'.repeat(401)]) assert.throws(() => api.body(post, c, invalid));
+  assert.throws(() => api.body(post, { ...c, id: '0' }, 'abc'));
+});
+test('only acknowledge a positive receipt bound to this post and parent', async () => {
+  let calls = 0;
+  const raw = "s0.id=8;s0.postId=2;s0.replyToResponseId=3;dwr.engine._remoteHandleCallback('1','0',s0);";
+  const api = vm.runInNewContext(read('content/publish.js') + ';LR_PUBLISH', {
+    location: { origin: 'https://example.lofter.com' },
+    AbortSignal,
+    fetch: async (url, opts) => {
+      calls++;
+      assert.equal(opts.credentials, 'same-origin');
+      assert.equal(opts.redirect, 'error');
+      assert.equal(url, 'https://example.lofter.com/dwr/call/plaincall/PostBean.addPostResponse.dwr');
+      return { ok: true, text: async () => raw };
+    },
+  });
+  assert.equal((await api.send({ postId: '2', authorId: '1' }, { id: '3', authorId: '4' }, 'abc')).id, '8');
+  assert.equal(calls, 1);
+  assert.equal(api.receipt(raw, '2', '4'), null);
+  assert.equal(api.receipt(raw, '1', '3'), null);
+  assert.equal(api.receipt('login', '2', '3'), null);
+  assert.ok(api.receipt(raw.replace('id=8', 'id=-100'), '2', '3').error);
+});
