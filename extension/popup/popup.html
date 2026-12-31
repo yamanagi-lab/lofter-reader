@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LOFTER 阅读增强</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="pp-head">
+    <img class="pp-logo" src="../icons/icon48.png" alt="" width="34" height="34">
+    <div class="pp-head-text">
+      <h1>LOFTER 阅读增强</h1>
+      <p>合集目录 · 段落评论 · 断点续读</p>
+    </div>
+    <span class="pp-ver" id="version">v0.1.2</span>
+  </header>
+
+  <section class="pp-card" aria-live="polite">
+    <div class="pp-page-state" id="pageState">
+      <span class="pp-dot" id="pageDot"></span>
+      <span id="pageStateText">正在读取当前页面…</span>
+    </div>
+    <div class="pp-page-title" id="pageTitle" hidden></div>
+    <button class="pp-btn" id="toggleEnhance" type="button" hidden>关闭本页增强</button>
+    <p class="pp-hint" id="pageHint"></p>
+  </section>
+
+  <section class="pp-card">
+    <label class="pp-check">
+      <input type="checkbox" id="resumeEnabled">
+      <span class="pp-check-body">
+        <span class="pp-check-title">记住阅读进度（仅本机）</span>
+        <span class="pp-check-sub">按合集记住最后读到的文章和段落，再次打开时由你决定是否继续。</span>
+      </span>
+    </label>
+    <div class="pp-row">
+      <span class="pp-muted" id="resumeCount">本机暂无阅读记录</span>
+      <button class="pp-link-btn" id="clearResume" type="button" disabled>清除阅读记录</button>
+    </div>
+  </section>
+
+  <section class="pp-card pp-links">
+    <button class="pp-link" id="openDiagnostic" type="button">
+      <span>
+        <b>接口自检</b>
+        <small>在扩展环境内验证目录与段评接口</small>
+      </span>
+      <span aria-hidden="true">→</span>
+    </button>
+  </section>
+
+  <footer class="pp-foot">
+    <span>只读公开接口</span><i>·</i><span>不携带登录凭证</span><i>·</i><span>不读取 Cookie</span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

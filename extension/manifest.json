@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "LOFTER 阅读增强",
+  "short_name": "LOFTER 增强",
+  "version": "0.1.2",
+  "description": "为 LOFTER 文章增加自适应阅读模式、合集目录、段评与部分回复预览，支持本地续读和排版设置。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsmN4ES3eE6M/u6PNBV0ctB+YNYZ6MXY69Dfo1zaecMZKg9wUNy78esNsDRSJ7TxbV9npYVmMcAImQoAXd0XcmVhavlbXPdzWWAVTJCyz0tZx9TKmQzxHgvQeeqhXaaHh21nXd7GIZ6BZj76i6gOd4gQn2XYOaRWa3nidMtR+SZCMDWpeJ1G3I9gQSaaJpekWCkIIuPK4xP1qU7X38rFglhJoBYxWUcxH6fEyUpX5Z0nqzSK8ri/7B+hHAMHxhVksCWkNyi3CH1GmnryzPGEWFE7BLkGSKlUa0dBzyGKYRIXxP7bABd1ZA92dv1/ftSQa3U34COcUJYeR5LKIdMrvmwIDAQAB",
+  "minimum_chrome_version": "114",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://api.lofter.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.lofter.com/post/*"
+      ],
+      "js": [
+        "content/reading.js",
+        "content/view.js",
+        "content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "LOFTER 阅读增强",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  }
+}

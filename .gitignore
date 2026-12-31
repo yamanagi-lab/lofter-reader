@@ -1,0 +1,14 @@
+# Public snapshot: opt in source files only.
+/*
+!/.gitignore
+!/README.md
+!/extension/
+!/tests/
+tests/*
+!tests/regression.mjs
+_research/
+*.pem
+*.crx
+*.zip
+.DS_Store
+.env*

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>接口自检 · LOFTER 阅读增强</title>
+  <link rel="stylesheet" href="diagnostic.css">
+</head>
+<body>
+  <main class="dg">
+    <header class="dg-head">
+      <div class="dg-head-text">
+        <p class="dg-eyebrow">LOFTER 阅读增强 · 当前文章</p>
+        <h1>扩展环境接口自检</h1>
+        <p class="dg-desc">所有请求都由扩展后台 service worker 以匿名方式（不带登录凭证）发往 <code>api.lofter.com</code>。每一项都会与当前接口的实时返回核对。</p>
+      </div>
+      <button class="dg-run" id="runBtn" type="button">重新运行自检</button>
+    </header>
+
+    <section class="dg-summary" id="summary" aria-live="polite">
+      <span class="dg-summary-dot" id="summaryDot"></span>
+      <span id="summaryText">尚未运行</span>
+      <span class="dg-summary-time" id="summaryTime"></span>
+    </section>
+
+    <section class="dg-results" id="results"></section>
+
+    <footer class="dg-foot">
+      <p>说明：评论数与目录可能随后台数据变化；结构性校验（ID 一致、目录包含当前文章、分页取回数量）才是通过条件。</p>
+      <p>自检只读取当前文章，不会发表评论、点赞或修改任何数据。</p>
+    </footer>
+  </main>
+  <script src="diagnostic.js"></script>
+</body>
+</html>
