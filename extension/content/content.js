@@ -817,11 +817,6 @@
       if (label) label.textContent = '段评';
     }
 
-    if (refs.wrap) {
-      const cmtOpen = !!(refs.cmtPanel && !refs.cmtPanel.hidden);
-      refs.wrap.classList.toggle('is-shifted', cmtOpen);
-    }
-
     reading?.layout();
     host.dataset.lrDetail = dStatus;
     host.dataset.lrToc = s.tocStatus;
@@ -1879,8 +1874,7 @@
       { class: 'lr-cmt-head' },
       h('span', { class: 'lr-avatar', 'aria-hidden': 'true', text: initialOf(name) }),
       h('span', { class: 'lr-c-author', text: name, title: name }),
-      c.isAuthor ? h('span', { class: 'lr-tag-author', text: '作者' }) : null,
-      h('time', { class: 'lr-c-time', text: formatTime(c.publishTime) }),
+      c.isAuthor ? h('span', { class: 'lr-tag-author', text: '作者说' }) : null,
     );
     head.querySelector('.lr-avatar').style.background = avatarColor(name);
 
@@ -1892,6 +1886,7 @@
     );
 
     const foot = h('div', { class: 'lr-c-foot' });
+    if (c.publishTime) foot.append(h('time', {class:'lr-c-time',text:formatTime(c.publishTime)}));
     if (c.likeCount > 0) foot.append(h('span', { class: 'lr-c-like', text: c.likeCount + ' 赞' }));
     if (c.ipLocation) foot.append(h('span', { text: c.ipLocation }));
     const total = Math.max(c.replyCount, c.replies.length);
@@ -1903,14 +1898,14 @@
         type: 'button',
         class: 'lr-preview',
         'aria-expanded': 'false',
-        text: total + ' 条回复 ›',
+        text: '展开 ' + total + ' 条回复 ⌄',
       });
       foot.append(button);
       article.append(foot, box);
       button.addEventListener('click', async () => {
         box.hidden = !box.hidden;
         button.setAttribute('aria-expanded', String(!box.hidden));
-        button.textContent = box.hidden ? total + ' 条回复 ›' : '收起回复';
+        button.textContent = box.hidden ? '展开 ' + total + ' 条回复 ⌄' : '收起回复';
         if (box.hidden || box.dataset.done || box.dataset.loading) return;
         box.dataset.loading = '1';
         box.textContent = '正在查找回复…';

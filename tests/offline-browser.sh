@@ -16,9 +16,10 @@ p=root/'background.js'
 p.write_text("""var mockRequests=[];
 async function fetch(url){
  mockRequests.push(Date.now());
- const data=url.includes('detail.api')?{response:{posts:[{id:2,blogId:1,content:'<p id="p_a">Sample</p>'}]}}:
+ const data=url.includes('detail.api')?{response:{posts:[{id:2,blogId:1,collectionId:9,content:'<p id="p_a">他把最后一封信留在了灯塔里。</p>'}]}}:
+ url.includes('postCollection')?{response:{collection:{id:9,name:'潮汐与灯塔',postCount:8},blogInfo:{blogNickName:'青屿'},items:['雾里的来信','潮汐时间表','夜航的人','留声机','第七个春天','沿岸的风','两张船票','灯塔以南'].map((title,i)=>({id:i+1,title,blogId:1}))}}:
  url.includes('Counts')?{code:0,data:{list:[{pid:'p_a',count:2}]}}:
- {code:0,data:{list:[{id:url.includes('offset=0')?10:11,postId:2,blogId:1,pid:'p_a',content:'comment'}]}};
+ {code:0,data:{list:[{id:url.includes('offset=0')?10:11,postId:2,blogId:1,pid:'p_a',publisherBlogInfo:{blogId:url.includes('offset=0')?5:1,blogNickName:url.includes('offset=0')?'在岛上等风':'青屿'},content:url.includes('offset=0')?'原来第一章提到的那封信，一直都在这里。':'有人发现了！再往后看两段。',l2Count:url.includes('offset=0')?4:0,publishTime:Date.now()-3500000,ipLocation:'浙江',likeCount:12}]}};
  return {status:200,ok:true,text:async()=>JSON.stringify(data)};
 }
 """+p.read_text())

@@ -3,8 +3,8 @@
 // Only reflow the visible article. Never substitute content from the API.
 const LR_READING = (() => {
   const key = 'lr.typography.v1';
-  const defaults = { size: 19, leading: 1.9, width: 680, face: 'serif', theme: 'paper' };
-  const themes = { paper: ['#faf6ed', '#342f28'], white: ['#fff', '#242522'], night: ['#202224', '#e3dfd5'] };
+  const defaults = { size: 19, leading: 1.9, width: 680, face: 'sans', theme: 'white' };
+  const themes = { paper: ['#faf6ed', '#342f28'], white: ['#fff', '#303234'], night: ['#202224', '#e3dfd5'] };
   const fonts = { serif: '"Songti SC","STSong",serif', sans: '"PingFang SC","Microsoft YaHei",sans-serif' };
   const css = `
     html[data-lr-book], html[data-lr-book] body, html[data-lr-book] body [data-lr-path] {
@@ -37,10 +37,20 @@ const LR_READING = (() => {
     html[data-lr-book] [data-lr-text]::before {
       content:attr(data-lr-text)!important;display:block!important;font-size:1.48em!important;
       line-height:1.45!important;font-weight:650!important;letter-spacing:.02em!important;
-      border-top:3px solid #bd5443!important;padding-top:1.1em!important;margin:0 0 1.5em!important;
+      border:0!important;padding:0!important;margin:0 0 1.2em!important;
     }
     @media(min-width:1100px){
-      html[data-lr-book] body {padding-left:var(--lr-left,0px)!important;padding-right:var(--lr-right,0px)!important}
+      html[data-lr-book] body [data-lr-text] {
+        --lr-space:calc(100% - 40px - var(--lr-left,0px) - var(--lr-right,0px));
+        width:min(var(--lr-measure),var(--lr-space))!important;
+        position:relative!important;
+        --lr-gutter:calc((100% - min(var(--lr-measure),var(--lr-space))) / 2 - 20px);
+        left:calc(max(0px,var(--lr-left,0px) - var(--lr-gutter)) - max(0px,var(--lr-right,0px) - var(--lr-gutter)))!important;
+        transition:left .28s cubic-bezier(.22,1,.36,1);
+      }
+    }
+    @media(prefers-reduced-motion:reduce){
+      html[data-lr-book] body [data-lr-text] {transition:none!important}
     }
     @media(max-width:1099px){
       html[data-lr-book][data-lr-sheet] body [data-lr-text]{padding-bottom:62vh!important}
@@ -53,26 +63,13 @@ const LR_READING = (() => {
       box-shadow:0 10px 40px #221c1626;pointer-events:auto;max-height:calc(100dvh - 96px);overflow:auto;z-index:5}
     .lr-settings label,.lr-settings header {display:flex;align-items:center;justify-content:space-between;gap:8px}
     .lr-settings label {margin-top:16px;font-size:13px}
-    .lr-settings input {accent-color:#bb503f;width:45%;min-width:0}
+    .lr-settings input {accent-color:var(--lr-accent);width:45%;min-width:0}
     .lr-settings output {min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
     .lr-settings select {font:inherit;border:1px solid var(--lr-line);background:var(--lr-panel);color:inherit;padding:4px 8px;border-radius:7px}
     .lr-settings button {font-size:13px;color:var(--lr-accent-strong)}
-    :host([data-book]) .lr-toolbar-wrap {z-index:3}
-    :host([data-book]) .lr-resume {max-width:calc(100vw - 32px)}
-    :host([data-book]) .lr-toolbar {white-space:nowrap}
-    :host([data-book=night]) :is(.lr-c-text,.lr-reply,.lr-cmt-quote,.lr-toc-title) {color:var(--lr-ink)}
-    :host([data-book=night]) .lr-cmt-quote {background:var(--lr-panel-2)}
+    :host([data-book=night]) {--lr-panel:#292d31;--lr-panel-2:#1d2124;--lr-ink:#edf0ef;--lr-ink-2:#d3d9d9;--lr-muted:#aab5b6;--lr-line:#40474a;--lr-accent:#5edccd;--lr-accent-strong:#83e6da;--lr-accent-soft:#193f3b}
+    :host([data-book=night]) .lr-send {color:#142925}
     @media(max-width:360px){:host([data-book]) .lr-tbtn {padding:0 5px;font-size:12px}}
-
-    :host([data-book]) .lr-panel {bottom:78px}
-    :host([data-book]) .lr-toolbar-wrap.is-shifted {right:16px}
-    :host([data-book=night]) {--lr-panel:#292c2e;--lr-panel-2:#34373a;--lr-ink:#eee9df;--lr-ink-2:#d6d2cb;--lr-muted:#bcb8b2;--lr-line:#494949;--lr-accent-strong:#fdac99;--lr-accent-soft:#56332f}
-    @media(max-width:1099px) {
-      :host([data-book]) .lr-panel {inset:auto 0 70px;width:100%;height:min(45dvh,430px);border-radius:18px 18px 0 0;animation:none}
-      :host([data-book]) .lr-toolbar-wrap,:host([data-book]) .lr-toolbar-wrap.is-shifted {left:50%;right:auto;transform:translateX(-50%);align-items:center}
-      :host([data-book]) .lr-cmt-quote {max-height:3.4em;overflow:auto}
-      :host([data-book]) .lr-scroll {overscroll-behavior:contain}
-    }
     @media(max-width:440px){.lr-tbtn{padding:0 7px;gap:3px}.lr-tbtn svg{display:none}.lr-toolbar{white-space:nowrap}}
   `;
   function mount({ host, shadow, on, notice, anchor, getTitle, closePanels }) {
@@ -90,6 +87,7 @@ const LR_READING = (() => {
       if (!text) return;
       const [paper, color] = themes[prefs.theme];
       host.dataset.book = prefs.theme;
+      root.setAttribute('data-lr-book',prefs.theme);
       for (const [k, v] of Object.entries({
         paper,
         color,
@@ -109,12 +107,16 @@ const LR_READING = (() => {
       if (!text) return;
       const toc = !shadow.querySelector('.lr-toc').hidden,
         cmt = !shadow.querySelector('.lr-cmt').hidden;
+      const before=text.getBoundingClientRect().width;
+      const current=scrollY>50 ? text.querySelector('.lr-para-active') || anchor() : null;
+      const y=current?.getBoundingClientRect().top;
       root.style.setProperty('--lr-left', toc ? '360px' : '0px');
       root.style.setProperty('--lr-right', cmt ? '360px' : '0px');
       root.toggleAttribute('data-lr-sheet', toc || cmt);
+      if(current && before!==text.getBoundingClientRect().width) window.scrollBy(0,current.getBoundingClientRect().top-y);
     }
     function position(el) {
-      if (!text || !el || innerWidth >= 1100) return;
+      if (!el || innerWidth >= 1100) return;
       const top = el.getBoundingClientRect().top;
       window.scrollBy(0, top - Math.max(16, (innerHeight * 0.55 - 70) * 0.28));
     }
@@ -154,7 +156,7 @@ const LR_READING = (() => {
         );
         spaces.forEach((p) => p.setAttribute('data-lr-space', ''));
         text.setAttribute('data-lr-text', title);
-        root.setAttribute('data-lr-book', '');
+        root.setAttribute('data-lr-book',prefs.theme);
         sync();
         layout();
       } else {
@@ -221,7 +223,7 @@ const LR_READING = (() => {
     );
     on(window, 'resize', () => {
       layout();
-      if (text && !shadow.querySelector('.lr-cmt').hidden) position(text.querySelector('.lr-para-active'));
+      if (!shadow.querySelector('.lr-cmt').hidden) position(document.querySelector('.lr-para-active'));
     });
     return {
       layout,

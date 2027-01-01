@@ -326,7 +326,6 @@ async function fetchCollectionPage(authorId, collectionId, offset) {
   }
   const response = json && json.response && typeof json.response === 'object' ? json.response : null;
   if (!response) {
-    if (err instanceof LrError) throw err;
     throw new LrError('BAD_RESPONSE', '合集目录接口返回内容为空');
   }
   const collection =
